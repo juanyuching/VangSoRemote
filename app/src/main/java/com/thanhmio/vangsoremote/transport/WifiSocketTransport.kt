@@ -76,14 +76,16 @@ class WifiSocketTransport(
         }
     }
 
-    override suspend fun send(bytes: ByteArray) = withContext(Dispatchers.IO) {
-        try {
-            socket?.getOutputStream()?.apply {
-                write(bytes)
-                flush()
+    override suspend fun send(bytes: ByteArray) {
+        withContext(Dispatchers.IO) {
+            try {
+                socket?.getOutputStream()?.apply {
+                    write(bytes)
+                    flush()
+                }
+            } catch (e: Exception) {
+                _status.value = ConnectionStatus.Error("Mất kết nối Wi-Fi: ${e.message}")
             }
-        } catch (e: Exception) {
-            _status.value = ConnectionStatus.Error("Mất kết nối Wi-Fi: ${e.message}")
         }
     }
 
