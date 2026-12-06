@@ -1,0 +1,183 @@
+package com.thanhmio.vangsoremote.ui
+
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Usb
+import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.thanhmio.vangsoremote.DspViewModel
+import com.thanhmio.vangsoremote.transport.ConnectionStatus
+
+@Composable
+fun ConnectScreen(vm: DspViewModel, onConnectedNavigate: () -> Unit) {
+    val status by vm.connectionStatus.collectAsState()
+    val state by vm.state.collectAsState()
+
+    var searchQuery by remember { mutableStateOf("") }
+    var ip by remember { mutableStateOf(vm.wifiIp) }
+    var portText by remember { mutableStateOf(vm.wifiPort.toString()) }
+
+    // Chi tu dong chuyen sang tab Mixer khi vua chuyen tu chua noi -> da noi
+    var prevConnected by remember { mutableStateOf(status is ConnectionStatus.Connected) }
+    LaunchedEffect(status) {
+        val nowConnected = status is ConnectionStatus.Connected
+        if (nowConnected && !prevConnected) onConnectedNavigate()
+        prevConnected = nowConnected
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Text("Vang Số Remote", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = AccentBlue)
+        Text("Đang chọn: ${state.modelName} (${state.protocolFamily})", fontSize = 13.sp, color = AccentAmber)
+
+        // Status Card + Disconnect Button
+        Card(
+            colors = CardDefaults.cardColors(containerColor = CardDark),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Trạng thái kết nối", fontSize = 11.sp, color = TextMuted)
+                    when (val s = status) {
+                        is ConnectionStatus.Disconnected -> Text("Chưa kết nối", color = TextPrimary)
+                        is ConnectionStatus.Connecting -> Text(s.detail, color = AccentAmber)
+                        is ConnectionStatus.Connected -> Text("Đã nối: ${s.detail}", color = AccentGreen, fontWeight = FontWeight.Bold)
+                        is ConnectionStatus.Error -> Text(s.message, color = AccentRed)
+                    }
+                }
+                if (status is ConnectionStatus.Connected) {
+                    FilledTonalButton(
+                        onClick = { vm.disconnect() },
+                        colors = ButtonDefaults.filledTonalButtonColors(containerColor = AccentRed)
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Ngắt", fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
+        // Brand-grouped searchable model selector
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            placeholder = { Text("Tìm hãng hoặc mã vang (X5, Siso, dB, AAP...)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = CardDark),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val q = searchQuery.trim().lowercase()
+                vm.brandCatalog.forEach { group ->
+                    val filtered = group.models.filter {
+                        q.isEmpty() || it.name.lowercase().contains(q) || group.brand.lowercase().contains(q)
+                    }
+                    if (filtered.isNotEmpty()) {
+                        Text(group.brand, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TextMuted)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            filtered.forEach { m ->
+                                FilterChip(
+                                    selected = state.modelId == m.id,
+                                    onClick = { vm.selectCatalogModel(m) },
+                                    label = { Text(m.name) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // USB OTG Button
+        Button(
+            onClick = { vm.connectUsb() },
+            modifier = Modifier.fillMaxWidth().height(52.dp),
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            Icon(Icons.Default.Usb, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text("Kết nối cáp USB-OTG (CH340/CP2102)", fontWeight = FontWeight.SemiBold)
+        }
+
+        // Wi-Fi Card
+        Card(
+            colors = CardDefaults.cardColors(containerColor = CardDark),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Nối Wi-Fi của vang / Cầu ESP32", fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = ip,
+                        onValueChange = { ip = it },
+                        label = { Text("IP Vang") },
+                        singleLine = true,
+                        modifier = Modifier.weight(2f)
+                    )
+                    OutlinedTextField(
+                        value = portText,
+                        onValueChange = { portText = it },
+                        label = { Text("Port") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Button(
+                    onClick = { vm.connectWifi(ip.trim(), portText.toIntOrNull() ?: 5000) },
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentAmber),
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Icon(Icons.Default.Wifi, contentDescription = null, tint = BgDark)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Nối vang qua Wi-Fi", color = BgDark, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        // Offline Demo
+        OutlinedButton(
+            onClick = { vm.connectDemo() },
+            modifier = Modifier.fillMaxWidth().height(50.dp),
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            Icon(Icons.Default.PlayArrow, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text("Chế độ Demo (Chạy thử không cần vang)")
+        }
+    }
+}

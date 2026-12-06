@@ -1,0 +1,19 @@
+{
+  "id": "siso_t3",
+  "displayName": "Siso T3 / O3",
+  "protocolFamily": "siso_series",
+  "baudRate": 115200,
+  "defaultWifiIp": "192.168.4.1",
+  "defaultWifiPort": 5000,
+  "maxVolume": 100,
+  "modes": 4,
+  "feedbackLevels": 3,
+  "channels": {
+    "MUSIC": { "bands": 10, "hpfDefault": 35, "freqs": [31, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000] },
+    "MIC": { "bands": 15, "hpfDefault": 85, "freqs": [50, 80, 125, 200, 315, 500, 800, 1000, 1600, 2500, 3150, 4000, 6300, 10000, 16000] },
+    "MAIN": { "bands": 7, "hpfDefault": 45, "freqs": [63, 160, 400, 1000, 2500, 6300, 12500] },
+    "SUB": { "bands": 5, "hpfDefault": 35, "lpfDefault": 110, "freqs": [40, 60, 80, 100, 130] },
+    "CENTER": { "bands": 5, "hpfDefault": 100, "freqs": [120, 400, 1200, 3500, 8000] },
+    "SURR": { "bands": 5, "hpfDefault": 80, "freqs": [100, 400, 1200, 3500, 8000] }
+  }
+}

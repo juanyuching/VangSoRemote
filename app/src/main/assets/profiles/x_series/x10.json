@@ -1,0 +1,19 @@
+{
+  "id": "x10",
+  "displayName": "X10",
+  "protocolFamily": "x_series",
+  "baudRate": 115200,
+  "defaultWifiIp": "192.168.4.1",
+  "defaultWifiPort": 5000,
+  "maxVolume": 84,
+  "modes": 6,
+  "feedbackLevels": 3,
+  "channels": {
+    "MUSIC": { "bands": 7, "hpfDefault": 35, "freqs": [63, 160, 400, 1000, 2500, 6300, 12500] },
+    "MIC": { "bands": 15, "hpfDefault": 85, "freqs": [50, 80, 125, 200, 315, 500, 800, 1000, 1600, 2500, 3150, 4000, 6300, 10000, 16000] },
+    "MAIN": { "bands": 5, "hpfDefault": 45, "freqs": [80, 250, 1000, 4000, 12000] },
+    "SUB": { "bands": 3, "hpfDefault": 35, "lpfDefault": 110, "freqs": [50, 80, 120] },
+    "CENTER": { "bands": 3, "hpfDefault": 100, "freqs": [200, 1200, 5000] },
+    "SURR": { "bands": 3, "hpfDefault": 80, "freqs": [150, 1000, 6000] }
+  }
+}
