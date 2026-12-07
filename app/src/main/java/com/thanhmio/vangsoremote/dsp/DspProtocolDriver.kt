@@ -124,46 +124,65 @@ class XSeriesProtocolDriver : DspProtocolDriver {
 }
 
 /**
- * Driver cho dB Acoustic PRO2 (57600 8N1 qua USB-Serial hoac TCP 192.168.168.168:8889)
+ * Giao thuc chuan dB Acoustic PRO2 (57600 8N1 / TCP 192.168.168.168:8889)
+ * Khung: FC B9 <len-3> <body...> <checksum = ((0xFC + sum(body)) & 0xFF) ^ 0xB9>
  */
 class DbPro2ProtocolDriver : DspProtocolDriver {
     override val familyId: String = "db_pro2"
 
-    private fun wrapLmPacket(cmd: Byte, moduleId: Byte, payload: ByteArray): ByteArray {
-        val header = byteArrayOf(0x55, 0xAA.toByte(), cmd, moduleId, payload.size.toByte())
-        var sum = 0
-        for (b in header) sum = (sum + (b.toInt() and 0xFF)) and 0xFF
-        for (b in payload) sum = (sum + (b.toInt() and 0xFF)) and 0xFF
-        return header + payload + byteArrayOf(sum.toByte())
+    private fun buildDbPro2Packet(body: ByteArray): ByteArray {
+        val len = 3 + body.size + 1
+        val out = ByteArray(len)
+        out[0] = 0xFC.toByte()
+        out[1] = 0xB9.toByte()
+        out[2] = (len - 3).toByte()
+        body.copyInto(out, destinationOffset = 3)
+        var sum = out[0].toInt() and 0xFF
+        for (i in 3 until len - 1) {
+            sum += (out[i].toInt() and 0xFF)
+        }
+        out[len - 1] = ((sum and 0xFF) xor (out[1].toInt() and 0xFF)).toByte()
+        return out
     }
 
-    override fun buildPingFrame(): ByteArray = wrapLmPacket(0x01, 0x00, byteArrayOf(0x00))
-    override fun buildReadMicBlockFrame(): ByteArray = wrapLmPacket(0x02, 0x02, byteArrayOf(0x00))
+    // GetConnection: FC B9 06 A7 0A 30 11 00 57
+    override fun buildPingFrame(): ByteArray =
+        buildDbPro2Packet(byteArrayOf(0xA7.toByte(), 0x0A, 0x30, 0x11, 0x00))
+
+    // GetOnline (Keep-Alive): FC B9 06 A7 0A 30 66 00 FA
+    override fun buildReadMicBlockFrame(): ByteArray =
+        buildDbPro2Packet(byteArrayOf(0xA7.toByte(), 0x0A, 0x30, 0x66, 0x00))
+
     override fun buildVolumeFrame(channelId: Byte, volume: Int): ByteArray =
-        wrapLmPacket(0x03, 0x01, byteArrayOf(channelId, volume.coerceIn(0, 84).toByte()))
+        buildDbPro2Packet(byteArrayOf(0xA7.toByte(), 0x0A, 0x10, channelId, volume.coerceIn(0, 84).toByte()))
+
     override fun buildMuteFrame(channelId: Byte, muted: Boolean): ByteArray =
-        wrapLmPacket(0x03, 0x01, byteArrayOf(channelId, if (muted) 1 else 0))
+        buildDbPro2Packet(byteArrayOf(0xA7.toByte(), 0x0A, 0x11, channelId, if (muted) 1 else 0))
+
     override fun buildFeedbackFrame(level: Int): ByteArray =
-        wrapLmPacket(0x03, 0x02, byteArrayOf(level.coerceIn(0, 4).toByte()))
+        buildDbPro2Packet(byteArrayOf(0xA7.toByte(), 0x0A, 0x20, level.coerceIn(0, 4).toByte()))
+
     override fun buildEqBandFrame(channel: EqChannel, band: EqBand): ByteArray {
         val freq = band.freqHz.roundToInt().coerceIn(20, 20000)
         val gain = ((band.gainDb + 15f) * 10f).roundToInt().coerceIn(0, 300)
         val q = (band.q * 10f).roundToInt().coerceIn(4, 150)
-        return wrapLmPacket(
-            0x04,
-            channel.ordinal.toByte(),
+        return buildDbPro2Packet(
             byteArrayOf(
+                0xA7.toByte(), 0x0A, 0x40,
+                channel.ordinal.toByte(),
                 band.index.toByte(),
-                ((freq shr 8) and 0xFF).toByte(),
                 (freq and 0xFF).toByte(),
-                ((gain shr 8) and 0xFF).toByte(),
+                ((freq shr 8) and 0xFF).toByte(),
                 (gain and 0xFF).toByte(),
+                ((gain shr 8) and 0xFF).toByte(),
                 q.toByte()
             )
         )
     }
+
     override fun buildRecallModeFrame(modeIndex: Int): ByteArray =
-        wrapLmPacket(0x05, 0x00, byteArrayOf(modeIndex.coerceIn(1, 6).toByte()))
+        buildDbPro2Packet(byteArrayOf(0xA7.toByte(), 0x0A, 0x50, modeIndex.coerceIn(1, 6).toByte()))
+
     override fun buildSaveModeFrame(modeIndex: Int): ByteArray =
-        wrapLmPacket(0x06, 0x00, byteArrayOf(modeIndex.coerceIn(1, 6).toByte()))
+        buildDbPro2Packet(byteArrayOf(0xA7.toByte(), 0x0A, 0x51, modeIndex.coerceIn(1, 6).toByte()))
 }
