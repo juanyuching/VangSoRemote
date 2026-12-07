@@ -125,10 +125,17 @@ class XSeriesProtocolDriver : DspProtocolDriver {
 
 /**
  * Giao thuc chuan dB Acoustic PRO2 (57600 8N1 / TCP 192.168.168.168:8889)
- * Khung: FC B9 <len-3> <body...> <checksum = ((0xFC + sum(body)) & 0xFF) ^ 0xB9>
  */
 class DbPro2ProtocolDriver : DspProtocolDriver {
     override val familyId: String = "db_pro2"
+
+    companion object {
+        const val SYS_SAVE_MODE = 0x01
+        const val SYS_CALL_MODE = 0x02
+        const val SYS_MUSIC_VOL = 0x20
+        const val SYS_MIC_VOL = 0x21
+        const val SYS_EFFECT_VOL = 0x22
+    }
 
     private fun buildDbPro2Packet(body: ByteArray): ByteArray {
         val len = 3 + body.size + 1
@@ -153,14 +160,45 @@ class DbPro2ProtocolDriver : DspProtocolDriver {
     override fun buildReadMicBlockFrame(): ByteArray =
         buildDbPro2Packet(byteArrayOf(0xA7.toByte(), 0x0A, 0x30, 0x66, 0x00))
 
-    override fun buildVolumeFrame(channelId: Byte, volume: Int): ByteArray =
-        buildDbPro2Packet(byteArrayOf(0xA7.toByte(), 0x0A, 0x10, channelId, volume.coerceIn(0, 84).toByte()))
+    // GetReadSystemModule (7 bytes): FC B9 04 A0 0A <paramAddr> <chk>
+    fun buildReadSystemParam(paramAddr: Int): ByteArray =
+        buildDbPro2Packet(byteArrayOf(0xA0.toByte(), 0x0A, paramAddr.toByte()))
 
-    override fun buildMuteFrame(channelId: Byte, muted: Boolean): ByteArray =
-        buildDbPro2Packet(byteArrayOf(0xA7.toByte(), 0x0A, 0x11, channelId, if (muted) 1 else 0))
+    // GetReadDeviceModeName (9 bytes): FC B9 06 A0 0A 00 <modeZeroBased> 00 <chk>
+    fun buildReadModeName(modeZeroBased: Int): ByteArray =
+        buildDbPro2Packet(byteArrayOf(0xA0.toByte(), 0x0A, 0x00, modeZeroBased.toByte(), 0x00))
+
+    // GetWriteSystemModule (9 bytes): FC B9 06 A7 0A <paramAddr> <lo> <hi> <chk>
+    fun buildWriteSystemParam(paramAddr: Int, value: Int): ByteArray =
+        buildDbPro2Packet(
+            byteArrayOf(
+                0xA7.toByte(), 0x0A,
+                paramAddr.toByte(),
+                (value and 0xFF).toByte(),
+                ((value shr 8) and 0xFF).toByte()
+            )
+        )
+
+    override fun buildVolumeFrame(channelId: Byte, volume: Int): ByteArray {
+        val paramAddr = when (channelId.toInt()) {
+            0x01 -> SYS_MUSIC_VOL
+            0x02 -> SYS_MIC_VOL
+            else -> SYS_EFFECT_VOL
+        }
+        return buildWriteSystemParam(paramAddr, volume.coerceIn(0, 84))
+    }
+
+    override fun buildMuteFrame(channelId: Byte, muted: Boolean): ByteArray {
+        val paramAddr = when (channelId.toInt()) {
+            0x01 -> SYS_MUSIC_VOL
+            0x02 -> SYS_MIC_VOL
+            else -> SYS_EFFECT_VOL
+        }
+        return buildWriteSystemParam(paramAddr, if (muted) 0 else 30)
+    }
 
     override fun buildFeedbackFrame(level: Int): ByteArray =
-        buildDbPro2Packet(byteArrayOf(0xA7.toByte(), 0x0A, 0x20, level.coerceIn(0, 4).toByte()))
+        buildWriteSystemParam(0x03, level.coerceIn(0, 4))
 
     override fun buildEqBandFrame(channel: EqChannel, band: EqBand): ByteArray {
         val freq = band.freqHz.roundToInt().coerceIn(20, 20000)
@@ -180,9 +218,11 @@ class DbPro2ProtocolDriver : DspProtocolDriver {
         )
     }
 
+    // CallDeviceMode: 0-based (M1 = 0, M2 = 1 ...)
     override fun buildRecallModeFrame(modeIndex: Int): ByteArray =
-        buildDbPro2Packet(byteArrayOf(0xA7.toByte(), 0x0A, 0x50, modeIndex.coerceIn(1, 6).toByte()))
+        buildWriteSystemParam(SYS_CALL_MODE, (modeIndex - 1).coerceIn(0, 9))
 
+    // SaveDeviceMode: 0-based
     override fun buildSaveModeFrame(modeIndex: Int): ByteArray =
-        buildDbPro2Packet(byteArrayOf(0xA7.toByte(), 0x0A, 0x51, modeIndex.coerceIn(1, 6).toByte()))
+        buildWriteSystemParam(SYS_SAVE_MODE, (modeIndex - 1).coerceIn(0, 9))
 }
