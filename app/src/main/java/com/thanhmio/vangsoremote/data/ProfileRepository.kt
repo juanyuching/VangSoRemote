@@ -96,12 +96,12 @@ class ProfileRepository(private val context: Context) {
             id = obj.getString("id"),
             displayName = obj.getString("displayName"),
             protocolFamily = obj.getString("protocolFamily"),
-            baudRate = obj.optInt("baudRate", 115200),
-            defaultWifiIp = obj.optString("defaultWifiIp", "192.168.4.1"),
-            defaultWifiPort = obj.optInt("defaultWifiPort", 5000),
+            baudRate = obj.optInt("baudRate", 57600),
+            defaultWifiIp = obj.optString("defaultWifiIp", "192.168.168.168"),
+            defaultWifiPort = obj.optInt("defaultWifiPort", 8889),
             maxVolume = obj.optInt("maxVolume", 84),
-            modes = obj.optInt("modes", 4),
-            feedbackLevels = obj.optInt("feedbackLevels", 3),
+            modes = obj.optInt("modes", 10),
+            feedbackLevels = obj.optInt("feedbackLevels", 4),
             defaultEqMap = eqMap
         )
     }

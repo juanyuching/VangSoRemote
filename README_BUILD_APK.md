@@ -1,5 +1,5 @@
-# Vang Số Remote v1.3 — Hỗ trợ test trực tiếp X5 (115200) & dB Acoustic PRO2 (57600 / TCP 8889)
+# Vang Số Remote v2.0 — Giao diện ngang (Landscape Console) + Full Preset & EQ
 
-- **X5 / X3 / X6 / X10:** USB-OTG `115200 8N1` (giao thức thật `x5_checksum`, `OP_PING=0x02`, đọc & nạp 15 cần Mic PEQ khối `0x2C`).
-- **dB Acoustic PRO2:** USB-OTG `57600 8N1` hoặc Wi-Fi TCP `192.168.168.168:8889` (hoặc `192.168.8.1:8889`).
-- Tích hợp sẵn **Log gói tin TX/RX trực tiếp** ngay trên màn hình Kết nối để kiểm tra phản hồi phần cứng theo thời gian thực.
+- **Bố cục ngang chuyên nghiệp (`sensorLandscape`)** với thanh `NavigationRail` bên trái: **Nối / Tổng / Micro / Hiệu ứng / EQ / Đường ra / Preset**.
+- **Tab Preset 2 cột:** Cột trái hiển thị danh sách **Mode 1–10 kèm tên thật đọc từ vang số** + nút **Gọi** & **Lưu (đổi tên Mode ghi thẳng xuống vang)**; cột phải **Lưu thông số đang chạy** (chia sẻ qua Zalo) và **Mở file Preset JSON** để nạp lên vang.
+- **Giao thức thật cho cả dB Acoustic PRO2 (`57600 8N1` / `192.168.168.168:8889`) và X5 (`115200 8N1`)**, kèm tự động giữ kết nối (Keep-Alive `GetOnline`) để vang không tự thoát PC Link.

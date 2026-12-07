@@ -3,23 +3,15 @@ package com.thanhmio.vangsoremote.transport
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
 import java.net.InetSocketAddress
 import java.net.Socket
 
 class WifiSocketTransport(
     private val context: Context,
-    private val host: String = "192.168.4.1",
-    private val port: Int = 5000
+    private val host: String = "192.168.168.168",
+    private val port: Int = 8889
 ) : DspTransport {
 
     private val _status = MutableStateFlow<ConnectionStatus>(ConnectionStatus.Disconnected)
@@ -35,13 +27,11 @@ class WifiSocketTransport(
         try {
             _status.value = ConnectionStatus.Connecting("Đang nối Wi-Fi $host:$port...")
             bindToWifiNetworkIfAvailable()
-
             val s = Socket()
             s.connect(InetSocketAddress(host, port), 3500)
             s.tcpNoDelay = true
             socket = s
             _status.value = ConnectionStatus.Connected(ConnectionMode.WIFI, "Wi-Fi $host:$port")
-
             startReadLoop(s)
             true
         } catch (e: Exception) {
@@ -69,9 +59,7 @@ class WifiSocketTransport(
                     val count = input.read(buf)
                     if (count > 0) _incoming.tryEmit(buf.copyOf(count))
                     else if (count < 0) break
-                } catch (_: Exception) {
-                    break
-                }
+                } catch (_: Exception) { break }
             }
         }
     }
@@ -79,10 +67,7 @@ class WifiSocketTransport(
     override suspend fun send(bytes: ByteArray) {
         withContext(Dispatchers.IO) {
             try {
-                socket?.getOutputStream()?.apply {
-                    write(bytes)
-                    flush()
-                }
+                socket?.getOutputStream()?.apply { write(bytes); flush() }
             } catch (e: Exception) {
                 _status.value = ConnectionStatus.Error("Mất kết nối Wi-Fi: ${e.message}")
             }

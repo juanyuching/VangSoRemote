@@ -1,94 +1,132 @@
 package com.thanhmio.vangsoremote.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.thanhmio.vangsoremote.DspViewModel
+import kotlin.math.exp
 import kotlin.math.pow
 
 @Composable
 fun EffectsScreen(vm: DspViewModel) {
     val state by vm.state.collectAsState()
-    val echo = state.echo
-    val rev = state.reverb
+    var tab by remember { mutableStateOf(0) } // 0 = Echo, 1 = Reverb
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Card(
-            colors = CardDefaults.cardColors(containerColor = CardDark),
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Echo (Tiếng vọng)", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = AccentBlue)
+    Column(Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = tab == 0, onClick = { tab = 0 }, label = { Text("Echo (Tiếng vọng)") })
+            FilterChip(selected = tab == 1, onClick = { tab = 1 }, label = { Text("Reverb (Vang phòng)") })
+        }
 
-                Canvas(Modifier.fillMaxWidth().height(64.dp)) {
-                    val decay = (echo.repeatPct / 100f).coerceIn(0.1f, 0.92f)
-                    val spacing = (echo.delayMs / 500f).coerceIn(0.12f, 1f) * (size.width / 7f)
-                    for (i in 0 until 8) {
-                        val amp = decay.pow(i)
-                        val barH = size.height * amp
-                        val x = 16f + i * spacing
-                        if (x < size.width - 12f) {
-                            drawRect(
-                                color = AccentBlue.copy(alpha = (0.3f + 0.7f * amp).coerceIn(0.2f, 1f)),
-                                topLeft = Offset(x, size.height - barH),
-                                size = Size(10f, barH)
-                            )
-                        }
+        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            // Left: Vertical Faders Strip
+            Card(
+                colors = CardDefaults.cardColors(containerColor = CardDark),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.weight(1.35f).fillMaxHeight()
+            ) {
+                Row(
+                    Modifier.fillMaxSize().horizontalScroll(rememberScrollState()).padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (tab == 0) {
+                        val e = state.echo
+                        StudioVerticalFader("Tổng", "${state.effectVol}", state.effectVol, 0, state.maxVolume, AccentAmber, 165.dp) { vm.setEffectVol(it) }
+                        StudioVerticalFader("Mức", "${e.level}", e.level, 0, 100, AccentBlue, 165.dp) { v -> vm.updateEcho { it.copy(level = v) } }
+                        StudioVerticalFader("Tiếng", "${e.direct}", e.direct, 0, 100, AccentGreen, 165.dp) { v -> vm.updateEcho { it.copy(direct = v) } }
+                        StudioVerticalFader("Pre-delay", "${e.preDelayMs}ms", e.preDelayMs, 0, 100, AccentBlue, 165.dp) { v -> vm.updateEcho { it.copy(preDelayMs = v) } }
+                        StudioVerticalFader("Delay", "${e.delayMs}ms", e.delayMs, 50, 500, AccentAmber, 165.dp) { v -> vm.updateEcho { it.copy(delayMs = v) } }
+                        StudioVerticalFader("Repeat", "${e.repeatPct}%", e.repeatPct, 0, 90, AccentAmber, 165.dp) { v -> vm.updateEcho { it.copy(repeatPct = v) } }
+                        StudioVerticalFader("Cắt trầm", "${e.hpfHz}Hz", e.hpfHz, 20, 400, AccentBlue, 165.dp) { v -> vm.updateEcho { it.copy(hpfHz = v) } }
+                    } else {
+                        val r = state.reverb
+                        StudioVerticalFader("Tổng", "${state.effectVol}", state.effectVol, 0, state.maxVolume, AccentAmber, 165.dp) { vm.setEffectVol(it) }
+                        StudioVerticalFader("Mức", "${r.level}", r.level, 0, 100, AccentAmber, 165.dp) { v -> vm.updateReverb { it.copy(level = v) } }
+                        StudioVerticalFader("Tiếng", "${r.direct}", r.direct, 0, 100, AccentGreen, 165.dp) { v -> vm.updateReverb { it.copy(direct = v) } }
+                        StudioVerticalFader("Pre-delay", "${r.preDelayMs}ms", r.preDelayMs, 0, 100, AccentBlue, 165.dp) { v -> vm.updateReverb { it.copy(preDelayMs = v) } }
+                        StudioVerticalFader("Thời gian", String.format("%.2fs", r.timeMs / 1000f), r.timeMs / 50, 10, 100, AccentAmber, 165.dp) { v -> vm.updateReverb { it.copy(timeMs = v * 50) } }
+                        StudioVerticalFader("Cắt trầm", "${r.hpfHz}Hz", r.hpfHz, 20, 400, AccentBlue, 165.dp) { v -> vm.updateReverb { it.copy(hpfHz = v) } }
                     }
                 }
+            }
 
-                ParamSlider("Mức Echo (Level)", echo.level, 0..100, "%") { v -> vm.updateEcho { it.copy(level = v) } }
-                ParamSlider("Độ trễ (Delay)", echo.delayMs, 50..500, " ms") { v -> vm.updateEcho { it.copy(delayMs = v) } }
-                ParamSlider("Số lần lặp (Repeat)", echo.repeatPct, 0..90, "%") { v -> vm.updateEcho { it.copy(repeatPct = v) } }
-                ParamSlider("Pre-Delay", echo.preDelayMs, 0..100, " ms") { v -> vm.updateEcho { it.copy(preDelayMs = v) } }
+            // Right: Live Visualization Card
+            Card(
+                colors = CardDefaults.cardColors(containerColor = CardDark),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.weight(0.85f).fillMaxHeight()
+            ) {
+                Column(Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (tab == 0) {
+                        val e = state.echo
+                        Text("Tiếng vọng (Echo)", fontWeight = FontWeight.Bold, color = AccentAmber)
+                        Canvas(Modifier.fillMaxWidth().weight(1f)) {
+                            val decay = (e.repeatPct / 100f).coerceIn(0.15f, 0.90f)
+                            val totalMs = 2000f
+                            // Direct dry impulse
+                            drawRect(TextMuted, Offset(8f, size.height * 0.7f), Size(8f, size.height * 0.3f))
+                            var tMs = e.preDelayMs.toFloat() + e.delayMs.toFloat()
+                            var i = 0
+                            while (tMs < totalMs && i < 12) {
+                                val amp = decay.pow(i) * (e.level / 100f).coerceIn(0.1f, 1f)
+                                val x = (tMs / totalMs) * (size.width - 16f) + 8f
+                                val barH = size.height * amp * 0.9f
+                                drawRect(AccentAmber, Offset(x, size.height - barH), Size(8f, barH))
+                                tMs += e.delayMs.toFloat().coerceAtLeast(40f)
+                                i++
+                            }
+                        }
+                        Text(
+                            "Lặp đầu sau ${e.preDelayMs + e.delayMs} ms, mỗi lần cách ${e.delayMs} ms (${e.repeatPct}%).",
+                            fontSize = 11.sp, color = TextMuted
+                        )
+                    } else {
+                        val r = state.reverb
+                        Text("Reverb tắt dần", fontWeight = FontWeight.Bold, color = AccentAmber)
+                        Canvas(Modifier.fillMaxWidth().weight(1f)) {
+                            val totalMs = 5000f
+                            val startX = (r.preDelayMs / totalMs) * size.width
+                            val endX = ((r.preDelayMs + r.timeMs) / totalMs).coerceIn(0.1f, 1f) * size.width
+                            val path = Path()
+                            val fillPath = Path()
+                            val peakH = size.height * (r.level / 100f).coerceIn(0.15f, 1f) * 0.85f
+                            path.moveTo(startX, size.height - peakH)
+                            fillPath.moveTo(startX, size.height)
+                            fillPath.lineTo(startX, size.height - peakH)
+                            val steps = 40
+                            for (s in 1..steps) {
+                                val frac = s / steps.toFloat()
+                                val x = startX + frac * (endX - startX)
+                                val y = size.height - peakH * exp(-4.5f * frac)
+                                path.lineTo(x, y)
+                                fillPath.lineTo(x, y)
+                            }
+                            fillPath.lineTo(endX, size.height)
+                            fillPath.close()
+                            drawPath(fillPath, AccentAmber.copy(alpha = 0.25f))
+                            drawPath(path, AccentAmber, style = Stroke(width = 3f))
+                        }
+                        Text(
+                            "Bắt đầu sau ${r.preDelayMs} ms, tắt hẳn sau ${String.format("%.2f", r.timeMs / 1000f)} giây.",
+                            fontSize = 11.sp, color = TextMuted
+                        )
+                    }
+                }
             }
         }
-
-        Card(
-            colors = CardDefaults.cardColors(containerColor = CardDark),
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Reverb (Vang phòng)", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = AccentAmber)
-                ParamSlider("Mức Reverb (Level)", rev.level, 0..100, "%") { v -> vm.updateReverb { it.copy(level = v) } }
-                ParamSlider("Thời gian vang (Time)", rev.timeMs, 500..5000, " ms") { v -> vm.updateReverb { it.copy(timeMs = v) } }
-                ParamSlider("Pre-Delay", rev.preDelayMs, 0..100, " ms") { v -> vm.updateReverb { it.copy(preDelayMs = v) } }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ParamSlider(label: String, value: Int, range: IntRange, unit: String, onChange: (Int) -> Unit) {
-    Column {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(label, fontSize = 13.sp, color = TextMuted)
-            Text("$value$unit", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
-        }
-        Slider(
-            value = value.toFloat(),
-            onValueChange = { onChange(it.toInt()) },
-            valueRange = range.first.toFloat()..range.last.toFloat()
-        )
     }
 }

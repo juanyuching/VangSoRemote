@@ -1,20 +1,19 @@
 {
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "brands": [
-    {
-      "brand": "X-Series (115200 8N1)",
-      "models": [
-        { "id": "x5", "name": "X5 (115200)", "family": "x_series", "profilePath": "profiles/x_series/x5.json", "transports": ["USB_OTG", "WIFI"] },
-        { "id": "x3", "name": "X3", "family": "x_series", "profilePath": "profiles/x_series/x3.json", "transports": ["USB_OTG", "WIFI"] },
-        { "id": "x6", "name": "X6", "family": "x_series", "profilePath": "profiles/x_series/x5.json", "transports": ["USB_OTG", "WIFI"] },
-        { "id": "x10", "name": "X10", "family": "x_series", "profilePath": "profiles/x_series/x10.json", "transports": ["USB_OTG", "WIFI"] }
-      ]
-    },
     {
       "brand": "dB Acoustic (57600 8N1 / TCP 8889)",
       "models": [
-        { "id": "db_pro2", "name": "dB PRO2 (57600)", "family": "db_pro2", "profilePath": "profiles/db_series/db_pro2.json", "transports": ["USB_OTG", "WIFI"] },
+        { "id": "db_pro2", "name": "dB PRO2 / F35 (57600)", "family": "db_pro2", "profilePath": "profiles/db_series/db_pro2.json", "transports": ["USB_OTG", "WIFI"] },
         { "id": "db_s700", "name": "dB S700 Plus", "family": "db_pro2", "profilePath": "profiles/db_series/db_s700.json", "transports": ["USB_OTG", "WIFI"] }
+      ]
+    },
+    {
+      "brand": "X-Series (115200 8N1)",
+      "models": [
+        { "id": "x5", "name": "X5 / X6 (115200)", "family": "x_series", "profilePath": "profiles/x_series/x5.json", "transports": ["USB_OTG", "WIFI"] },
+        { "id": "x3", "name": "X3", "family": "x_series", "profilePath": "profiles/x_series/x3.json", "transports": ["USB_OTG", "WIFI"] },
+        { "id": "x10", "name": "X10", "family": "x_series", "profilePath": "profiles/x_series/x10.json", "transports": ["USB_OTG", "WIFI"] }
       ]
     }
   ]

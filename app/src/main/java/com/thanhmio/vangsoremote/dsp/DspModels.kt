@@ -6,10 +6,17 @@ import org.json.JSONObject
 enum class EqChannel(val label: String) {
     MUSIC("Nhạc"),
     MIC("Micro"),
+    ECHO("Echo"),
     MAIN("Main"),
     SUB("Sub"),
     CENTER("Center"),
     SURR("Surr")
+}
+
+enum class EqFilterType(val label: String, val code: Int) {
+    PEAK("Peak", 0),
+    LOW_SHELF("Low Shelf", 1),
+    HIGH_SHELF("High Shelf", 2)
 }
 
 data class EqBand(
@@ -17,6 +24,7 @@ data class EqBand(
     val freqHz: Float,
     val gainDb: Float = 0f,
     val q: Float = 2.0f,
+    val filterType: EqFilterType = EqFilterType.PEAK,
     val enabled: Boolean = true
 )
 
@@ -30,23 +38,31 @@ data class ChannelEqState(
     val bands: List<EqBand>
 )
 
+data class MicProcessingState(
+    val feedbackLevel: Int = 2,
+    val hpfHz: Int = 79,
+    val compThresholdDbu: Int = 0,
+    val compRatio: Float = 2.0f,
+    val noiseGateDb: Int = -70
+)
+
 data class EchoState(
-    val level: Int = 65,
-    val direct: Int = 100,
-    val preDelayMs: Int = 20,
-    val delayMs: Int = 220,
-    val repeatPct: Int = 55,
-    val hpfHz: Int = 120,
-    val lpfHz: Int = 8500
+    val level: Int = 90,
+    val direct: Int = 20,
+    val preDelayMs: Int = 27,
+    val delayMs: Int = 232,
+    val repeatPct: Int = 56,
+    val hpfHz: Int = 100,
+    val lpfHz: Int = 10500
 )
 
 data class ReverbState(
-    val level: Int = 45,
-    val direct: Int = 100,
-    val preDelayMs: Int = 35,
-    val timeMs: Int = 2600,
-    val hpfHz: Int = 150,
-    val lpfHz: Int = 9000
+    val level: Int = 50,
+    val direct: Int = 10,
+    val preDelayMs: Int = 0,
+    val timeMs: Int = 2690,
+    val hpfHz: Int = 101,
+    val lpfHz: Int = 12700
 )
 
 data class OutputChannelState(
@@ -61,38 +77,51 @@ data class OutputChannelState(
 )
 
 data class DspState(
-    val modelId: String = "x5",
-    val modelName: String = "X5 / X6",
-    val protocolFamily: String = "x_series",
-    val baudRate: Int = 115200,
-    val defaultWifiIp: String = "192.168.4.1",
-    val defaultWifiPort: Int = 5000,
+    val modelId: String = "db_pro2",
+    val modelName: String = "dB PRO2 / F35",
+    val protocolFamily: String = "db_pro2",
+    val baudRate: Int = 57600,
+    val defaultWifiIp: String = "192.168.168.168",
+    val defaultWifiPort: Int = 8889,
     val maxVolume: Int = 84,
-    val modeCount: Int = 4,
-    val feedbackMaxLevel: Int = 3,
+    val modeCount: Int = 10,
+    val feedbackMaxLevel: Int = 4,
     val activeMode: Int = 1,
-    val musicVol: Int = 32,
-    val micVol: Int = 35,
-    val effectVol: Int = 34,
+    val modeNames: Map<Int, String> = (1..10).associateWith { "Mode $it" },
+    val musicVol: Int = 15,
+    val micVol: Int = 30,
+    val effectVol: Int = 38,
     val musicMute: Boolean = false,
     val micMute: Boolean = false,
     val effectMute: Boolean = false,
-    val feedbackLevel: Int = 2,
+    val micProc: MicProcessingState = MicProcessingState(),
     val echo: EchoState = EchoState(),
     val reverb: ReverbState = ReverbState(),
     val eqMap: Map<EqChannel, ChannelEqState> = emptyMap(),
     val outputs: List<OutputChannelState> = defaultOutputs()
 ) {
+    fun currentModeLabel(): String {
+        val name = modeNames[activeMode] ?: "Mode $activeMode"
+        return "Mode $activeMode: $name"
+    }
+
     fun toPresetJson(): String {
         val root = JSONObject()
         root.put("modelId", modelId)
         root.put("modelName", modelName)
         root.put("protocolFamily", protocolFamily)
         root.put("activeMode", activeMode)
+        root.put("activeModeName", modeNames[activeMode] ?: "Mode $activeMode")
         root.put("musicVol", musicVol)
         root.put("micVol", micVol)
         root.put("effectVol", effectVol)
-        root.put("feedbackLevel", feedbackLevel)
+
+        root.put("micProc", JSONObject().apply {
+            put("feedbackLevel", micProc.feedbackLevel)
+            put("hpfHz", micProc.hpfHz)
+            put("compThresholdDbu", micProc.compThresholdDbu)
+            put("compRatio", micProc.compRatio)
+        })
 
         root.put("echo", JSONObject().apply {
             put("level", echo.level)
@@ -100,6 +129,8 @@ data class DspState(
             put("preDelayMs", echo.preDelayMs)
             put("delayMs", echo.delayMs)
             put("repeatPct", echo.repeatPct)
+            put("hpfHz", echo.hpfHz)
+            put("lpfHz", echo.lpfHz)
         })
 
         root.put("reverb", JSONObject().apply {
@@ -107,6 +138,8 @@ data class DspState(
             put("direct", reverb.direct)
             put("preDelayMs", reverb.preDelayMs)
             put("timeMs", reverb.timeMs)
+            put("hpfHz", reverb.hpfHz)
+            put("lpfHz", reverb.lpfHz)
         })
 
         val eqJson = JSONObject()
@@ -118,6 +151,7 @@ data class DspState(
                     put("f", b.freqHz)
                     put("g", b.gainDb)
                     put("q", b.q)
+                    put("t", b.filterType.code)
                 })
             }
             eqJson.put(ch.name, arr)

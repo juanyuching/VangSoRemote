@@ -11,7 +11,7 @@ interface DspProtocolDriver {
     fun buildFeedbackFrame(level: Int): ByteArray
     fun buildEqBandFrame(channel: EqChannel, band: EqBand): ByteArray
     fun buildRecallModeFrame(modeIndex: Int): ByteArray
-    fun buildSaveModeFrame(modeIndex: Int): ByteArray
+    fun buildSaveModeFrame(modeIndex: Int, modeName: String = ""): ByteArray
 }
 
 object ProtocolDriverFactory {
@@ -19,7 +19,7 @@ object ProtocolDriverFactory {
         return when (familyId) {
             "x_series" -> XSeriesProtocolDriver()
             "db_pro2" -> DbPro2ProtocolDriver()
-            else -> XSeriesProtocolDriver()
+            else -> DbPro2ProtocolDriver()
         }
     }
 }
@@ -86,6 +86,7 @@ class XSeriesProtocolDriver : DspProtocolDriver {
         val blockId = when (channel) {
             EqChannel.MUSIC -> BLOCK_MUSIC
             EqChannel.MIC -> BLOCK_MIC
+            EqChannel.ECHO -> BLOCK_ECHO
             EqChannel.MAIN -> BLOCK_MAIN
             EqChannel.SUB -> BLOCK_SUB
             EqChannel.CENTER -> BLOCK_CENTER
@@ -114,7 +115,7 @@ class XSeriesProtocolDriver : DspProtocolDriver {
     override fun buildRecallModeFrame(modeIndex: Int): ByteArray =
         buildX5Packet(BLOCK_SYSTEM, OP_READ, byteArrayOf(modeIndex.coerceIn(1, 6).toByte()))
 
-    override fun buildSaveModeFrame(modeIndex: Int): ByteArray =
+    override fun buildSaveModeFrame(modeIndex: Int, modeName: String): ByteArray =
         buildX5Packet(BLOCK_SYSTEM, OP_WRITE, byteArrayOf(modeIndex.coerceIn(1, 6).toByte()))
 
     private fun writeLe16(buf: ByteArray, offset: Int, value: Int) {
@@ -124,7 +125,7 @@ class XSeriesProtocolDriver : DspProtocolDriver {
 }
 
 /**
- * Giao thuc chuan dB Acoustic PRO2 (57600 8N1 / TCP 192.168.168.168:8889)
+ * Giao thuc chuan dB Acoustic PRO2 / F35 (57600 8N1 / TCP 192.168.168.168:8889)
  */
 class DbPro2ProtocolDriver : DspProtocolDriver {
     override val familyId: String = "db_pro2"
@@ -135,6 +136,15 @@ class DbPro2ProtocolDriver : DspProtocolDriver {
         const val SYS_MUSIC_VOL = 0x20
         const val SYS_MIC_VOL = 0x21
         const val SYS_EFFECT_VOL = 0x22
+
+        const val MOD_MUSIC = 0x00
+        const val MOD_MIC = 0x01
+        const val MOD_ECHO = 0x04
+        const val MOD_REVERB = 0x05
+        const val MOD_MAIN = 0x06
+        const val MOD_SUB = 0x07
+        const val MOD_CENTER = 0x08
+        const val MOD_SURR = 0x09
     }
 
     private fun buildDbPro2Packet(body: ByteArray): ByteArray {
@@ -160,19 +170,39 @@ class DbPro2ProtocolDriver : DspProtocolDriver {
     override fun buildReadMicBlockFrame(): ByteArray =
         buildDbPro2Packet(byteArrayOf(0xA7.toByte(), 0x0A, 0x30, 0x66, 0x00))
 
-    // GetReadSystemModule (7 bytes): FC B9 04 A0 0A <paramAddr> <chk>
+    // GetOffline: FC B9 06 A7 0A 30 AA 00 3E
+    fun buildOfflineFrame(): ByteArray =
+        buildDbPro2Packet(byteArrayOf(0xA7.toByte(), 0x0A, 0x30, 0xAA.toByte(), 0x00))
+
+    // GetReadSystemModule (7 bytes)
     fun buildReadSystemParam(paramAddr: Int): ByteArray =
         buildDbPro2Packet(byteArrayOf(0xA0.toByte(), 0x0A, paramAddr.toByte()))
 
-    // GetReadDeviceModeName (9 bytes): FC B9 06 A0 0A 00 <modeZeroBased> 00 <chk>
+    // GetReadDeviceModeName (9 bytes)
     fun buildReadModeName(modeZeroBased: Int): ByteArray =
         buildDbPro2Packet(byteArrayOf(0xA0.toByte(), 0x0A, 0x00, modeZeroBased.toByte(), 0x00))
 
-    // GetWriteSystemModule (9 bytes): FC B9 06 A7 0A <paramAddr> <lo> <hi> <chk>
+    // GetReadModuleCmd (9 bytes): FC B9 06 A0 0A 10 <moduleId> 00 <chk>
+    fun buildReadModuleCmd(moduleId: Int): ByteArray =
+        buildDbPro2Packet(byteArrayOf(0xA0.toByte(), 0x0A, 0x10, moduleId.toByte(), 0x00))
+
+    // GetWriteSystemModule (9 bytes)
     fun buildWriteSystemParam(paramAddr: Int, value: Int): ByteArray =
         buildDbPro2Packet(
             byteArrayOf(
                 0xA7.toByte(), 0x0A,
+                paramAddr.toByte(),
+                (value and 0xFF).toByte(),
+                ((value shr 8) and 0xFF).toByte()
+            )
+        )
+
+    // GetWriteModuleParam (9 bytes): FC B9 06 A7 <moduleId> <paramAddr> <lo> <hi> <chk>
+    fun buildWriteModuleParam(moduleId: Int, paramAddr: Int, value: Int): ByteArray =
+        buildDbPro2Packet(
+            byteArrayOf(
+                0xA7.toByte(),
+                moduleId.toByte(),
                 paramAddr.toByte(),
                 (value and 0xFF).toByte(),
                 ((value shr 8) and 0xFF).toByte()
@@ -194,35 +224,65 @@ class DbPro2ProtocolDriver : DspProtocolDriver {
             0x02 -> SYS_MIC_VOL
             else -> SYS_EFFECT_VOL
         }
-        return buildWriteSystemParam(paramAddr, if (muted) 0 else 30)
+        return buildWriteSystemParam(paramAddr, if (muted) 0 else 25)
     }
 
     override fun buildFeedbackFrame(level: Int): ByteArray =
-        buildWriteSystemParam(0x03, level.coerceIn(0, 4))
+        buildWriteModuleParam(MOD_MIC, 0x00, level.coerceIn(0, 4))
 
+    // GetWriteEQ (19 bytes): FC B9 10 A7 <moduleId> <eqIndexAddr> <bandIdx:2> <type:2> <freq:2> <gain:2> <q:2> <en:2> <chk>
     override fun buildEqBandFrame(channel: EqChannel, band: EqBand): ByteArray {
-        val freq = band.freqHz.roundToInt().coerceIn(20, 20000)
-        val gain = ((band.gainDb + 15f) * 10f).roundToInt().coerceIn(0, 300)
-        val q = (band.q * 10f).roundToInt().coerceIn(4, 150)
-        return buildDbPro2Packet(
-            byteArrayOf(
-                0xA7.toByte(), 0x0A, 0x40,
-                channel.ordinal.toByte(),
-                band.index.toByte(),
-                (freq and 0xFF).toByte(),
-                ((freq shr 8) and 0xFF).toByte(),
-                (gain and 0xFF).toByte(),
-                ((gain shr 8) and 0xFF).toByte(),
-                q.toByte()
-            )
-        )
+        val (modId, eqAddr) = when (channel) {
+            EqChannel.MUSIC -> MOD_MUSIC to 0x03
+            EqChannel.MIC -> MOD_MIC to 0x06
+            EqChannel.ECHO -> MOD_ECHO to 0x0E
+            EqChannel.MAIN -> MOD_MAIN to 0x20
+            EqChannel.SUB -> MOD_SUB to 0x1D
+            EqChannel.CENTER -> MOD_CENTER to 0x1D
+            EqChannel.SURR -> MOD_SURR to 0x20
+        }
+        val bIdx = (band.index - 1).coerceAtLeast(0)
+        val typeCode = band.filterType.code
+        val freqVal = band.freqHz.roundToInt().coerceIn(20, 20000)
+        val gainVal = ((band.gainDb + 20f) * 10f).roundToInt().coerceIn(0, 400)
+        val qVal = (band.q * 100f).roundToInt().coerceIn(40, 1500)
+        val enVal = if (band.enabled) 1 else 0
+
+        val body = ByteArray(15)
+        body[0] = 0xA7.toByte()
+        body[1] = modId.toByte()
+        body[2] = eqAddr.toByte()
+        putLe16(body, 3, bIdx)
+        putLe16(body, 5, typeCode)
+        putLe16(body, 7, freqVal)
+        putLe16(body, 9, gainVal)
+        putLe16(body, 11, qVal)
+        putLe16(body, 13, enVal)
+        return buildDbPro2Packet(body)
     }
 
-    // CallDeviceMode: 0-based (M1 = 0, M2 = 1 ...)
     override fun buildRecallModeFrame(modeIndex: Int): ByteArray =
         buildWriteSystemParam(SYS_CALL_MODE, (modeIndex - 1).coerceIn(0, 9))
 
-    // SaveDeviceMode: 0-based
-    override fun buildSaveModeFrame(modeIndex: Int): ByteArray =
-        buildWriteSystemParam(SYS_SAVE_MODE, (modeIndex - 1).coerceIn(0, 9))
+    // GetWriteDeviceMode (29 bytes): FC B9 1A A7 0A 01 <modeLo> <modeHi> <20B name shifted -0x20> <chk>
+    override fun buildSaveModeFrame(modeIndex: Int, modeName: String): ByteArray {
+        val mode0 = (modeIndex - 1).coerceIn(0, 9)
+        val body = ByteArray(25)
+        body[0] = 0xA7.toByte()
+        body[1] = 0x0A
+        body[2] = SYS_SAVE_MODE.toByte()
+        body[3] = (mode0 and 0xFF).toByte()
+        body[4] = ((mode0 shr 8) and 0xFF).toByte()
+        val clean = modeName.ifBlank { "Mode_$modeIndex" }.take(20)
+        for (i in clean.indices) {
+            val c = clean[i].code
+            body[5 + i] = ((c - 0x20) and 0xFF).toByte()
+        }
+        return buildDbPro2Packet(body)
+    }
+
+    private fun putLe16(buf: ByteArray, offset: Int, v: Int) {
+        buf[offset] = (v and 0xFF).toByte()
+        buf[offset + 1] = ((v shr 8) and 0xFF).toByte()
+    }
 }

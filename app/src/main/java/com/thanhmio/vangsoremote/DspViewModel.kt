@@ -3,19 +3,12 @@ package com.thanhmio.vangsoremote
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.thanhmio.vangsoremote.data.AppPreferences
-import com.thanhmio.vangsoremote.data.BrandGroup
-import com.thanhmio.vangsoremote.data.CatalogModel
-import com.thanhmio.vangsoremote.data.DeviceProfile
-import com.thanhmio.vangsoremote.data.ProfileRepository
+import com.thanhmio.vangsoremote.data.*
 import com.thanhmio.vangsoremote.dsp.*
 import com.thanhmio.vangsoremote.transport.*
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -35,6 +28,9 @@ class DspViewModel(app: Application) : AndroidViewModel(app) {
     private val _connectionStatus = MutableStateFlow<ConnectionStatus>(ConnectionStatus.Disconnected)
     val connectionStatus: StateFlow<ConnectionStatus> = _connectionStatus.asStateFlow()
 
+    private val _syncProgress = MutableStateFlow<Int?>(null)
+    val syncProgress: StateFlow<Int?> = _syncProgress.asStateFlow()
+
     private val _hexLog = MutableStateFlow<List<String>>(emptyList())
     val hexLog: StateFlow<List<String>> = _hexLog.asStateFlow()
 
@@ -51,6 +47,7 @@ class DspViewModel(app: Application) : AndroidViewModel(app) {
 
     private var statusJob: Job? = null
     private var rxJob: Job? = null
+    private var keepAliveJob: Job? = null
     private var throttleJob: Job? = null
     private val rxAccumulator = ByteArrayOutputStream()
     private var pendingModeNameIndex = -1
@@ -73,15 +70,16 @@ class DspViewModel(app: Application) : AndroidViewModel(app) {
         maxVolume = profile.maxVolume,
         modeCount = profile.modes,
         feedbackMaxLevel = profile.feedbackLevels,
+        modeNames = (1..profile.modes).associateWith { "Mode $it" },
         eqMap = profile.defaultEqMap
     )
 
     private fun appendLog(line: String) {
-        _hexLog.update { (it + line).takeLast(14) }
+        _hexLog.update { (it + line).takeLast(16) }
     }
 
     private fun ByteArray.toHexPreview(): String =
-        take(20).joinToString(" ") { String.format("%02X", it) } + if (size > 20) " ..." else ""
+        take(18).joinToString(" ") { String.format("%02X", it) } + if (size > 18) " ..." else ""
 
     fun selectCatalogModel(model: CatalogModel) {
         prefs.lastModelId = model.id
@@ -103,24 +101,27 @@ class DspViewModel(app: Application) : AndroidViewModel(app) {
         switchTransport(WifiSocketTransport(getApplication(), ip, port), performHandshake = true)
     }
 
-    fun sendManualPing() {
-        viewModelScope.launch {
-            val pkt = driver.buildPingFrame()
-            appendLog("TX Ping (${pkt.size}B): ${pkt.toHexPreview()}")
-            transport.send(pkt)
-        }
-    }
-
     fun disconnect() {
         viewModelScope.launch {
+            keepAliveJob?.cancel()
+            val d = driver
+            if (d is DbPro2ProtocolDriver) {
+                try { transport.send(d.buildOfflineFrame()) } catch (_: Exception) {}
+            }
             rxJob?.cancel()
             transport.disconnect()
+            _syncProgress.value = null
             _connectionStatus.value = ConnectionStatus.Disconnected
         }
     }
 
+    fun reloadAllFromDevice() {
+        viewModelScope.launch { performFullSync() }
+    }
+
     private fun switchTransport(newTransport: DspTransport, performHandshake: Boolean) {
         viewModelScope.launch {
+            keepAliveJob?.cancel()
             rxJob?.cancel()
             transport.disconnect()
             statusJob?.cancel()
@@ -146,38 +147,57 @@ class DspViewModel(app: Application) : AndroidViewModel(app) {
 
             val ok = transport.connect()
             if (ok && performHandshake) {
-                val ping = driver.buildPingFrame()
-                appendLog("TX Connect: ${ping.toHexPreview()}")
-                transport.send(ping)
-                delay(200)
+                performFullSync()
+                startKeepAlive()
+            }
+        }
+    }
 
-                val d = driver
-                if (d is DbPro2ProtocolDriver) {
-                    // Doc Mode hien tai & 3 Volume that tu vang dB PRO2
-                    val reads = listOf(
-                        DbPro2ProtocolDriver.SYS_CALL_MODE to "Mode",
-                        DbPro2ProtocolDriver.SYS_MUSIC_VOL to "MusicVol",
-                        DbPro2ProtocolDriver.SYS_MIC_VOL to "MicVol",
-                        DbPro2ProtocolDriver.SYS_EFFECT_VOL to "EffVol"
-                    )
-                    for ((addr, label) in reads) {
-                        val pkt = d.buildReadSystemParam(addr)
-                        appendLog("TX Read $label: ${pkt.toHexPreview()}")
-                        transport.send(pkt)
-                        delay(160)
-                    }
-                    // Doc ten 6 Mode dang luu tren vang
-                    for (m in 0 until 6) {
-                        pendingModeNameIndex = m
-                        val pkt = d.buildReadModeName(m)
-                        transport.send(pkt)
-                        delay(160)
-                    }
-                } else {
-                    synchronized(rxAccumulator) { rxAccumulator.reset() }
-                    val readMic = driver.buildReadMicBlockFrame()
-                    appendLog("TX Read: ${readMic.toHexPreview()}")
-                    transport.send(readMic)
+    private suspend fun performFullSync() {
+        _syncProgress.value = 5
+        val ping = driver.buildPingFrame()
+        appendLog("TX Connect: ${ping.toHexPreview()}")
+        transport.send(ping)
+        delay(180)
+
+        val d = driver
+        if (d is DbPro2ProtocolDriver) {
+            val reads = listOf(
+                DbPro2ProtocolDriver.SYS_CALL_MODE to "Mode",
+                DbPro2ProtocolDriver.SYS_MUSIC_VOL to "MusicVol",
+                DbPro2ProtocolDriver.SYS_MIC_VOL to "MicVol",
+                DbPro2ProtocolDriver.SYS_EFFECT_VOL to "EffVol"
+            )
+            reads.forEachIndexed { idx, (addr, _) ->
+                transport.send(d.buildReadSystemParam(addr))
+                _syncProgress.value = 15 + idx * 8
+                delay(140)
+            }
+            val totalModes = _state.value.modeCount
+            for (m in 0 until totalModes) {
+                pendingModeNameIndex = m
+                transport.send(d.buildReadModeName(m))
+                _syncProgress.value = 45 + ((m + 1) * 55 / totalModes)
+                delay(130)
+            }
+        } else {
+            synchronized(rxAccumulator) { rxAccumulator.reset() }
+            transport.send(driver.buildReadMicBlockFrame())
+            _syncProgress.value = 90
+            delay(250)
+        }
+        _syncProgress.value = null
+    }
+
+    private fun startKeepAlive() {
+        keepAliveJob?.cancel()
+        val d = driver
+        if (d !is DbPro2ProtocolDriver) return
+        keepAliveJob = viewModelScope.launch {
+            while (true) {
+                delay(4000)
+                if (_connectionStatus.value is ConnectionStatus.Connected) {
+                    transport.send(d.buildReadMicBlockFrame()) // GetOnline keep-alive
                 }
             }
         }
@@ -199,30 +219,31 @@ class DspViewModel(app: Application) : AndroidViewModel(app) {
                     val addr = data[i + 5].toInt() and 0xFF
                     if (addr == 0x00 && totalLen > 7) {
                         val rawName = ByteArray(totalLen - 7) { idx ->
-                            (((data[i + 6 + idx].toInt() and 0xFF) + 0x20) and 0xFF).toByte()
+                            val raw = data[i + 6 + idx].toInt() and 0xFF
+                            if (raw == 0) 0 else ((raw + 0x20) and 0xFF).toByte()
                         }
-                        val nameStr = rawName.toString(Charsets.UTF_8).trim { it <= ' ' }
-                        appendLog("Mode M${pendingModeNameIndex + 1}: $nameStr")
+                        val zeroIdx = rawName.indexOf(0)
+                        val trimmedBytes = if (zeroIdx >= 0) rawName.copyOf(zeroIdx) else rawName
+                        val nameStr = trimmedBytes.toString(Charsets.UTF_8).trim()
+                        val modeNum = pendingModeNameIndex + 1
+                        if (modeNum in 1.._state.value.modeCount) {
+                            val displayName = nameStr.ifBlank { "Mode $modeNum" }
+                            _state.update { cur ->
+                                cur.copy(modeNames = cur.modeNames.toMutableMap().apply { put(modeNum, displayName) })
+                            }
+                            appendLog("Mode $modeNum: $displayName")
+                        }
                     } else if (totalLen >= 9) {
                         val v = (data[i + 6].toInt() and 0xFF) or ((data[i + 7].toInt() and 0xFF) shl 8)
                         when (addr) {
                             DbPro2ProtocolDriver.SYS_CALL_MODE -> {
                                 val mode1 = (v + 1).coerceIn(1, _state.value.modeCount)
                                 _state.update { it.copy(activeMode = mode1) }
-                                appendLog("-> Đang chạy Mode M$mode1")
+                                appendLog("-> Đang chạy Mode $mode1")
                             }
-                            DbPro2ProtocolDriver.SYS_MUSIC_VOL -> {
-                                _state.update { it.copy(musicVol = v.coerceIn(0, it.maxVolume)) }
-                                appendLog("-> Music Vol = $v")
-                            }
-                            DbPro2ProtocolDriver.SYS_MIC_VOL -> {
-                                _state.update { it.copy(micVol = v.coerceIn(0, it.maxVolume)) }
-                                appendLog("-> Mic Vol = $v")
-                            }
-                            DbPro2ProtocolDriver.SYS_EFFECT_VOL -> {
-                                _state.update { it.copy(effectVol = v.coerceIn(0, it.maxVolume)) }
-                                appendLog("-> Effect Vol = $v")
-                            }
+                            DbPro2ProtocolDriver.SYS_MUSIC_VOL -> _state.update { it.copy(musicVol = v.coerceIn(0, it.maxVolume)) }
+                            DbPro2ProtocolDriver.SYS_MIC_VOL -> _state.update { it.copy(micVol = v.coerceIn(0, it.maxVolume)) }
+                            DbPro2ProtocolDriver.SYS_EFFECT_VOL -> _state.update { it.copy(effectVol = v.coerceIn(0, it.maxVolume)) }
                         }
                     }
                 }
@@ -244,7 +265,6 @@ class DspViewModel(app: Application) : AndroidViewModel(app) {
         val needed = 4 + XSeriesProtocolDriver.PEQ_START_OFFSET + 15 * XSeriesProtocolDriver.PEQ_STRIDE
         if (resp.size < needed) return
         val payload = resp.copyOfRange(4, resp.size)
-
         val decoded = mutableListOf<EqBand>()
         var validCount = 0
         for (i in 0 until 15) {
@@ -252,7 +272,6 @@ class DspViewModel(app: Application) : AndroidViewModel(app) {
             val fRaw = (payload[off].toInt() and 0xFF) or ((payload[off + 1].toInt() and 0xFF) shl 8)
             val gRaw = ((payload[off + 2].toInt() and 0xFF) or (payload[off + 3].toInt() shl 8)).toShort().toInt()
             val qRaw = (payload[off + 4].toInt() and 0xFF) or ((payload[off + 5].toInt() and 0xFF) shl 8)
-
             val freq = fRaw.toFloat()
             val gain = gRaw / 10f
             val q = qRaw / 100f
@@ -263,15 +282,11 @@ class DspViewModel(app: Application) : AndroidViewModel(app) {
                 decoded.add(EqBand(index = i + 1, freqHz = 1000f, gainDb = 0f, q = 2.0f))
             }
         }
-
         if (validCount >= 10) {
             _state.update { cur ->
                 val curMic = cur.eqMap[EqChannel.MIC] ?: return@update cur
-                cur.copy(eqMap = cur.eqMap.toMutableMap().apply {
-                    put(EqChannel.MIC, curMic.copy(bands = decoded))
-                })
+                cur.copy(eqMap = cur.eqMap.toMutableMap().apply { put(EqChannel.MIC, curMic.copy(bands = decoded)) })
             }
-            appendLog("Đã nạp 15 cần Mic PEQ gốc từ X5!")
             rxAccumulator.reset()
         }
     }
@@ -279,7 +294,7 @@ class DspViewModel(app: Application) : AndroidViewModel(app) {
     private fun sendThrottled(frame: ByteArray) {
         throttleJob?.cancel()
         throttleJob = viewModelScope.launch {
-            delay(40)
+            delay(35)
             appendLog("TX (${frame.size}B): ${frame.toHexPreview()}")
             transport.send(frame)
         }
@@ -321,26 +336,42 @@ class DspViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { transport.send(driver.buildMuteFrame(0x03, next)) }
     }
 
-    fun setFeedbackLevel(level: Int) {
-        val clamped = level.coerceIn(0, _state.value.feedbackMaxLevel)
-        _state.update { it.copy(feedbackLevel = clamped) }
-        viewModelScope.launch { transport.send(driver.buildFeedbackFrame(clamped)) }
+    fun updateMicProc(transform: (MicProcessingState) -> MicProcessingState) {
+        val next = transform(_state.value.micProc)
+        _state.update { it.copy(micProc = next) }
+        sendThrottled(driver.buildFeedbackFrame(next.feedbackLevel))
     }
 
     fun recallMode(mode: Int) {
         _state.update { it.copy(activeMode = mode) }
         viewModelScope.launch {
             val pkt = driver.buildRecallModeFrame(mode)
-            appendLog("TX Gọi M$mode: ${pkt.toHexPreview()}")
+            appendLog("TX Gọi Mode $mode: ${pkt.toHexPreview()}")
             transport.send(pkt)
+            delay(350)
+            // Doc lai 3 volume sau khi chuyen mode
+            val d = driver
+            if (d is DbPro2ProtocolDriver) {
+                transport.send(d.buildReadSystemParam(DbPro2ProtocolDriver.SYS_MUSIC_VOL))
+                delay(120)
+                transport.send(d.buildReadSystemParam(DbPro2ProtocolDriver.SYS_MIC_VOL))
+                delay(120)
+                transport.send(d.buildReadSystemParam(DbPro2ProtocolDriver.SYS_EFFECT_VOL))
+            }
         }
     }
 
-    fun saveMode(mode: Int) {
-        _state.update { it.copy(activeMode = mode) }
+    fun saveMode(mode: Int, newName: String) {
+        val cleanName = newName.trim().ifBlank { _state.value.modeNames[mode] ?: "Mode_$mode" }.take(20)
+        _state.update { cur ->
+            cur.copy(
+                activeMode = mode,
+                modeNames = cur.modeNames.toMutableMap().apply { put(mode, cleanName) }
+            )
+        }
         viewModelScope.launch {
-            val pkt = driver.buildSaveModeFrame(mode)
-            appendLog("TX Lưu M$mode: ${pkt.toHexPreview()}")
+            val pkt = driver.buildSaveModeFrame(mode, cleanName)
+            appendLog("TX Lưu Mode $mode ($cleanName): ${pkt.toHexPreview()}")
             transport.send(pkt)
         }
     }
@@ -393,24 +424,39 @@ class DspViewModel(app: Application) : AndroidViewModel(app) {
     fun importPresetJson(rawJson: String): Boolean {
         return try {
             val root = JSONObject(rawJson)
+            val mVol = root.optInt("musicVol", _state.value.musicVol)
+            val micV = root.optInt("micVol", _state.value.micVol)
+            val effV = root.optInt("effectVol", _state.value.effectVol)
+            val echoObj = root.optJSONObject("echo")
+            val revObj = root.optJSONObject("reverb")
+
             _state.update { cur ->
-                val echoObj = root.optJSONObject("echo")
-                val revObj = root.optJSONObject("reverb")
                 cur.copy(
-                    musicVol = root.optInt("musicVol", cur.musicVol).coerceIn(0, cur.maxVolume),
-                    micVol = root.optInt("micVol", cur.micVol).coerceIn(0, cur.maxVolume),
-                    effectVol = root.optInt("effectVol", cur.effectVol).coerceIn(0, cur.maxVolume),
-                    feedbackLevel = root.optInt("feedbackLevel", cur.feedbackLevel).coerceIn(0, cur.feedbackMaxLevel),
+                    musicVol = mVol.coerceIn(0, cur.maxVolume),
+                    micVol = micV.coerceIn(0, cur.maxVolume),
+                    effectVol = effV.coerceIn(0, cur.maxVolume),
                     echo = if (echoObj != null) cur.echo.copy(
                         level = echoObj.optInt("level", cur.echo.level),
+                        direct = echoObj.optInt("direct", cur.echo.direct),
+                        preDelayMs = echoObj.optInt("preDelayMs", cur.echo.preDelayMs),
                         delayMs = echoObj.optInt("delayMs", cur.echo.delayMs),
                         repeatPct = echoObj.optInt("repeatPct", cur.echo.repeatPct)
                     ) else cur.echo,
                     reverb = if (revObj != null) cur.reverb.copy(
                         level = revObj.optInt("level", cur.reverb.level),
+                        direct = revObj.optInt("direct", cur.reverb.direct),
+                        preDelayMs = revObj.optInt("preDelayMs", cur.reverb.preDelayMs),
                         timeMs = revObj.optInt("timeMs", cur.reverb.timeMs)
                     ) else cur.reverb
                 )
+            }
+            // Day ngay 3 volume vua nap xuong vang
+            viewModelScope.launch {
+                transport.send(driver.buildVolumeFrame(0x01, mVol))
+                delay(80)
+                transport.send(driver.buildVolumeFrame(0x02, micV))
+                delay(80)
+                transport.send(driver.buildVolumeFrame(0x03, effV))
             }
             true
         } catch (_: Exception) {

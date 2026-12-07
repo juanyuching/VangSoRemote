@@ -43,7 +43,7 @@ object BiquadMath {
                 sum += peakingMagnitudeDb(freq, band.freqHz.toDouble(), band.gainDb.toDouble(), band.q.toDouble())
             }
         }
-        return sum.coerceIn(-20.0, 20.0)
+        return sum.coerceIn(-24.0, 18.0)
     }
 
     private fun evalBiquadDb(
@@ -81,12 +81,12 @@ object BiquadMath {
     }
 
     fun gainToY(gainDb: Float, height: Float): Float {
-        val norm = (15f - gainDb.coerceIn(-15f, 15f)) / 30f
+        val norm = (15f - gainDb.coerceIn(-24f, 15f)) / 39f
         return norm * height
     }
 
     fun yToGain(y: Float, height: Float): Float {
         val norm = (y / height.coerceAtLeast(1f)).coerceIn(0f, 1f)
-        return (15f - norm * 30f).coerceIn(-15f, 15f)
+        return (15f - norm * 39f).coerceIn(-20f, 15f)
     }
 }
