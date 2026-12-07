@@ -6,7 +6,6 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
 
-    <!-- required="false" de dien thoai khong ho tro OTG van cai chay Wi-Fi / Demo binh thuong -->
     <uses-feature
         android:name="android.hardware.usb.host"
         android:required="false" />

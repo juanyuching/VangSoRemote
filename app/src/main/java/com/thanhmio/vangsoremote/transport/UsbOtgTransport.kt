@@ -3,7 +3,16 @@ package com.thanhmio.vangsoremote.transport
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
+import android.os.Build
+import com.hoho.android.usbserial.driver.CdcAcmSerialDriver
+import com.hoho.android.usbserial.driver.Ch34xSerialDriver
+import com.hoho.android.usbserial.driver.Cp21xxSerialDriver
+import com.hoho.android.usbserial.driver.FtdiSerialDriver
+import com.hoho.android.usbserial.driver.ProbeTable
+import com.hoho.android.usbserial.driver.ProlificSerialDriver
+import com.hoho.android.usbserial.driver.UsbSerialDriver
 import com.hoho.android.usbserial.driver.UsbSerialPort
 import com.hoho.android.usbserial.driver.UsbSerialProber
 import kotlinx.coroutines.CoroutineScope
@@ -35,38 +44,92 @@ class UsbOtgTransport(
     private var serialPort: UsbSerialPort? = null
     private var readJob: Job? = null
 
+    private fun buildExtendedProber(): UsbSerialProber {
+        val table = ProbeTable()
+        table.addProduct(0x1A86, 0x7523, Ch34xSerialDriver::class.java)
+        table.addProduct(0x1A86, 0x5523, Ch34xSerialDriver::class.java)
+        table.addProduct(0x1A86, 0x55D4, CdcAcmSerialDriver::class.java)
+        table.addProduct(0x1A86, 0x7522, Ch34xSerialDriver::class.java)
+        table.addProduct(0x10C4, 0xEA60, Cp21xxSerialDriver::class.java)
+        table.addProduct(0x10C4, 0xEA70, Cp21xxSerialDriver::class.java)
+        table.addProduct(0x067B, 0x2303, ProlificSerialDriver::class.java)
+        table.addProduct(0x067B, 0x23A3, ProlificSerialDriver::class.java)
+        table.addProduct(0x067B, 0x23C3, ProlificSerialDriver::class.java)
+        table.addProduct(0x0403, 0x6001, FtdiSerialDriver::class.java)
+        table.addProduct(0x0403, 0x6010, FtdiSerialDriver::class.java)
+        table.addProduct(0x0403, 0x6015, FtdiSerialDriver::class.java)
+        return UsbSerialProber(table)
+    }
+
+    private fun findDrivers(manager: UsbManager): List<UsbSerialDriver> {
+        val defaultList = UsbSerialProber.getDefaultProber().findAllDrivers(manager)
+        if (defaultList.isNotEmpty()) return defaultList
+        return buildExtendedProber().findAllDrivers(manager)
+    }
+
+    private fun describeRawDevices(devices: Collection<UsbDevice>): String {
+        if (devices.isEmpty()) return "Không thấy thiết bị USB nào (kiểm tra bật OTG)."
+        return devices.joinToString("; ") { d ->
+            val ifaceClass = if (d.interfaceCount > 0) d.getInterface(0).interfaceClass else -1
+            val typeHint = if (ifaceClass == 3) "USB-HID" else "Class=$ifaceClass"
+            String.format("%s [%04X:%04X, %s]", d.productName ?: "USB", d.vendorId, d.productId, typeHint)
+        }
+    }
+
     override suspend fun connect(): Boolean = withContext(Dispatchers.IO) {
         try {
-            _status.value = ConnectionStatus.Connecting("Đang tìm cáp USB-OTG...")
+            _status.value = ConnectionStatus.Connecting("Đang quét USB-OTG @ $baudRate...")
             val manager = context.getSystemService(Context.USB_SERVICE) as UsbManager
-            val drivers = UsbSerialProber.getDefaultProber().findAllDrivers(manager)
+            val drivers = findDrivers(manager)
             if (drivers.isEmpty()) {
-                _status.value = ConnectionStatus.Error("Chưa cắm cáp USB-Serial (CH340/CP2102/FTDI)")
+                val rawInfo = describeRawDevices(manager.deviceList.values)
+                _status.value = ConnectionStatus.Error("Chưa nhận dạng chip Serial. Thấy: $rawInfo")
                 return@withContext false
             }
 
             val driver = drivers.first()
             if (!manager.hasPermission(driver.device)) {
-                val intent = PendingIntent.getBroadcast(
-                    context, 0, Intent(ACTION_USB_PERMISSION), PendingIntent.FLAG_IMMUTABLE
+                val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                } else {
+                    PendingIntent.FLAG_UPDATE_CURRENT
+                }
+                val permIntent = Intent(ACTION_USB_PERMISSION).setPackage(context.packageName)
+                val pending = PendingIntent.getBroadcast(context, 0, permIntent, flags)
+                manager.requestPermission(driver.device, pending)
+                _status.value = ConnectionStatus.Error(
+                    String.format(
+                        "Đã thấy %s [%04X:%04X]. Bấm OK cấp quyền USB rồi bấm Kết nối lại.",
+                        driver.device.productName ?: "USB-Serial",
+                        driver.device.vendorId,
+                        driver.device.productId
+                    )
                 )
-                manager.requestPermission(driver.device, intent)
-                _status.value = ConnectionStatus.Error("Vui lòng bấm Đồng ý cấp quyền USB rồi bấm Kết nối lại")
                 return@withContext false
             }
 
             val connection = manager.openDevice(driver.device)
                 ?: run {
-                    _status.value = ConnectionStatus.Error("Không mở được cổng USB")
+                    _status.value = ConnectionStatus.Error("Không mở được cổng USB (thử rút ra cắm lại).")
                     return@withContext false
                 }
 
             val port = driver.ports.first()
             port.open(connection)
             port.setParameters(baudRate, 8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE)
+            try {
+                port.dtr = true
+                port.rts = true
+            } catch (_: Exception) {}
             serialPort = port
 
-            val deviceLabel = driver.device.productName ?: "USB-Serial ($baudRate)"
+            val deviceLabel = String.format(
+                "%s [%04X:%04X @ %d]",
+                driver.device.productName ?: "USB-Serial",
+                driver.device.vendorId,
+                driver.device.productId,
+                baudRate
+            )
             _status.value = ConnectionStatus.Connected(ConnectionMode.USB_OTG, deviceLabel)
 
             startReadLoop(port)

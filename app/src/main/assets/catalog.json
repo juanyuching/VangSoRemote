@@ -1,34 +1,20 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "brands": [
     {
-      "brand": "X-Series (Hugo / Vina / BF)",
+      "brand": "X-Series (115200 8N1)",
       "models": [
-        { "id": "x5", "name": "X5", "family": "x_series", "profilePath": "profiles/x_series/x5.json", "transports": ["USB_OTG", "WIFI"] },
+        { "id": "x5", "name": "X5 (115200)", "family": "x_series", "profilePath": "profiles/x_series/x5.json", "transports": ["USB_OTG", "WIFI"] },
         { "id": "x3", "name": "X3", "family": "x_series", "profilePath": "profiles/x_series/x3.json", "transports": ["USB_OTG", "WIFI"] },
         { "id": "x6", "name": "X6", "family": "x_series", "profilePath": "profiles/x_series/x5.json", "transports": ["USB_OTG", "WIFI"] },
-        { "id": "x10", "name": "X10", "family": "x_series", "profilePath": "profiles/x_series/x10.json", "transports": ["USB_OTG", "WIFI"] },
-        { "id": "x12_plus", "name": "X12 Plus", "family": "x12_series", "profilePath": "profiles/x12_series/x12_plus.json", "transports": ["USB_OTG", "WIFI"] }
+        { "id": "x10", "name": "X10", "family": "x_series", "profilePath": "profiles/x_series/x10.json", "transports": ["USB_OTG", "WIFI"] }
       ]
     },
     {
-      "brand": "Siso / Tripath",
+      "brand": "dB Acoustic (57600 8N1 / TCP 8889)",
       "models": [
-        { "id": "siso_t3", "name": "Siso T3", "family": "siso_series", "profilePath": "profiles/siso_series/siso_t3.json", "transports": ["USB_OTG", "WIFI"] },
-        { "id": "siso_o3", "name": "Siso O3", "family": "siso_series", "profilePath": "profiles/siso_series/siso_t3.json", "transports": ["USB_OTG", "WIFI"] }
-      ]
-    },
-    {
-      "brand": "dB Acoustic",
-      "models": [
-        { "id": "db_s700", "name": "dB S700 Plus", "family": "db_series", "profilePath": "profiles/db_series/db_s700.json", "transports": ["USB_OTG", "WIFI"] },
-        { "id": "db_s500", "name": "dB S500 Pro", "family": "db_series", "profilePath": "profiles/db_series/db_s700.json", "transports": ["USB_OTG", "WIFI"] }
-      ]
-    },
-    {
-      "brand": "AAP Audio",
-      "models": [
-        { "id": "aap_k9800", "name": "AAP K9800 II", "family": "aap_series", "profilePath": "profiles/aap_series/aap_k9800.json", "transports": ["USB_OTG", "WIFI"] }
+        { "id": "db_pro2", "name": "dB PRO2 (57600)", "family": "db_pro2", "profilePath": "profiles/db_series/db_pro2.json", "transports": ["USB_OTG", "WIFI"] },
+        { "id": "db_s700", "name": "dB S700 Plus", "family": "db_pro2", "profilePath": "profiles/db_series/db_s700.json", "transports": ["USB_OTG", "WIFI"] }
       ]
     }
   ]

@@ -89,12 +89,14 @@ class WifiSocketTransport(
         }
     }
 
-    override suspend fun disconnect() = withContext(Dispatchers.IO) {
-        readJob?.cancel()
-        try { socket?.close() } catch (_: Exception) {}
-        socket = null
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        cm?.bindProcessToNetwork(null)
-        _status.value = ConnectionStatus.Disconnected
+    override suspend fun disconnect() {
+        withContext(Dispatchers.IO) {
+            readJob?.cancel()
+            try { socket?.close() } catch (_: Exception) {}
+            socket = null
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            cm?.bindProcessToNetwork(null)
+            _status.value = ConnectionStatus.Disconnected
+        }
     }
 }

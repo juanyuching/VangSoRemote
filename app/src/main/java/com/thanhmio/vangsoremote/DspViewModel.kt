@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 
 class DspViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -34,6 +35,9 @@ class DspViewModel(app: Application) : AndroidViewModel(app) {
     private val _connectionStatus = MutableStateFlow<ConnectionStatus>(ConnectionStatus.Disconnected)
     val connectionStatus: StateFlow<ConnectionStatus> = _connectionStatus.asStateFlow()
 
+    private val _hexLog = MutableStateFlow<List<String>>(emptyList())
+    val hexLog: StateFlow<List<String>> = _hexLog.asStateFlow()
+
     private val _state: MutableStateFlow<DspState>
     val state: StateFlow<DspState>
 
@@ -46,7 +50,9 @@ class DspViewModel(app: Application) : AndroidViewModel(app) {
         set(value) { prefs.lastWifiPort = value }
 
     private var statusJob: Job? = null
+    private var rxJob: Job? = null
     private var throttleJob: Job? = null
+    private val rxAccumulator = ByteArrayOutputStream()
 
     init {
         val saved = allModels.firstOrNull { it.id == prefs.lastModelId } ?: allModels.first()
@@ -60,52 +66,136 @@ class DspViewModel(app: Application) : AndroidViewModel(app) {
         modelId = profile.id,
         modelName = profile.displayName,
         protocolFamily = profile.protocolFamily,
+        baudRate = profile.baudRate,
+        defaultWifiIp = profile.defaultWifiIp,
+        defaultWifiPort = profile.defaultWifiPort,
         maxVolume = profile.maxVolume,
         modeCount = profile.modes,
         feedbackMaxLevel = profile.feedbackLevels,
         eqMap = profile.defaultEqMap
     )
 
+    private fun appendLog(line: String) {
+        _hexLog.update { (it + line).takeLast(12) }
+    }
+
+    private fun ByteArray.toHexPreview(): String =
+        take(20).joinToString(" ") { String.format("%02X", it) } + if (size > 20) " ..." else ""
+
     fun selectCatalogModel(model: CatalogModel) {
         prefs.lastModelId = model.id
         activeProfile = repo.loadDeviceProfile(model.profilePath)
         driver = ProtocolDriverFactory.getDriver(activeProfile.protocolFamily)
+        wifiIp = activeProfile.defaultWifiIp
+        wifiPort = activeProfile.defaultWifiPort
         _state.value = buildInitialState(activeProfile)
+        appendLog("Đã chọn ${activeProfile.displayName} (${activeProfile.baudRate} 8N1 | ${activeProfile.defaultWifiIp}:${activeProfile.defaultWifiPort})")
     }
 
-    fun connectDemo() = switchTransport(DemoTransport())
+    fun connectDemo() = switchTransport(DemoTransport(), performHandshake = false)
 
-    fun connectUsb() = switchTransport(UsbOtgTransport(getApplication(), activeProfile.baudRate))
+    fun connectUsb() = switchTransport(UsbOtgTransport(getApplication(), activeProfile.baudRate), performHandshake = true)
 
     fun connectWifi(ip: String, port: Int) {
         wifiIp = ip
         wifiPort = port
-        switchTransport(WifiSocketTransport(getApplication(), ip, port))
+        switchTransport(WifiSocketTransport(getApplication(), ip, port), performHandshake = true)
+    }
+
+    fun sendManualPing() {
+        viewModelScope.launch {
+            val pkt = driver.buildPingFrame()
+            appendLog("TX Ping (${pkt.size}B): ${pkt.toHexPreview()}")
+            transport.send(pkt)
+        }
     }
 
     fun disconnect() {
         viewModelScope.launch {
+            rxJob?.cancel()
             transport.disconnect()
             _connectionStatus.value = ConnectionStatus.Disconnected
         }
     }
 
-    private fun switchTransport(newTransport: DspTransport) {
+    private fun switchTransport(newTransport: DspTransport, performHandshake: Boolean) {
         viewModelScope.launch {
+            rxJob?.cancel()
             transport.disconnect()
             statusJob?.cancel()
+            rxAccumulator.reset()
+
             transport = newTransport
             statusJob = launch {
                 transport.status.collect { _connectionStatus.value = it }
             }
-            transport.connect()
+            rxJob = launch {
+                transport.incomingFrames.collect { chunk ->
+                    appendLog("RX (${chunk.size}B): ${chunk.toHexPreview()}")
+                    if (activeProfile.protocolFamily == "x_series") {
+                        synchronized(rxAccumulator) {
+                            rxAccumulator.write(chunk)
+                            tryDecodeX5MicBlock(rxAccumulator.toByteArray())
+                        }
+                    }
+                }
+            }
+
+            val ok = transport.connect()
+            if (ok && performHandshake) {
+                val ping = driver.buildPingFrame()
+                appendLog("TX Ping (${ping.size}B): ${ping.toHexPreview()}")
+                transport.send(ping)
+                delay(220)
+                synchronized(rxAccumulator) { rxAccumulator.reset() }
+                val readMic = driver.buildReadMicBlockFrame()
+                appendLog("TX Read (${readMic.size}B): ${readMic.toHexPreview()}")
+                transport.send(readMic)
+            }
+        }
+    }
+
+    private fun tryDecodeX5MicBlock(resp: ByteArray) {
+        val needed = 4 + XSeriesProtocolDriver.PEQ_START_OFFSET + 15 * XSeriesProtocolDriver.PEQ_STRIDE
+        if (resp.size < needed) return
+        val payload = resp.copyOfRange(4, resp.size)
+
+        val decoded = mutableListOf<EqBand>()
+        var validCount = 0
+        for (i in 0 until 15) {
+            val off = XSeriesProtocolDriver.PEQ_START_OFFSET + i * XSeriesProtocolDriver.PEQ_STRIDE
+            val fRaw = (payload[off].toInt() and 0xFF) or ((payload[off + 1].toInt() and 0xFF) shl 8)
+            val gRaw = ((payload[off + 2].toInt() and 0xFF) or (payload[off + 3].toInt() shl 8)).toShort().toInt()
+            val qRaw = (payload[off + 4].toInt() and 0xFF) or ((payload[off + 5].toInt() and 0xFF) shl 8)
+
+            val freq = fRaw.toFloat()
+            val gain = gRaw / 10f
+            val q = qRaw / 100f
+            if (freq in 20f..20000f && gain in -20f..20f && q in 0.3f..35f) {
+                validCount++
+                decoded.add(EqBand(index = i + 1, freqHz = freq, gainDb = gain, q = q))
+            } else {
+                decoded.add(EqBand(index = i + 1, freqHz = 1000f, gainDb = 0f, q = 2.0f))
+            }
+        }
+
+        if (validCount >= 10) {
+            _state.update { cur ->
+                val curMic = cur.eqMap[EqChannel.MIC] ?: return@update cur
+                cur.copy(eqMap = cur.eqMap.toMutableMap().apply {
+                    put(EqChannel.MIC, curMic.copy(bands = decoded))
+                })
+            }
+            appendLog("Đã nạp 15 cần Mic PEQ gốc từ X5!")
+            rxAccumulator.reset()
         }
     }
 
     private fun sendThrottled(frame: ByteArray) {
         throttleJob?.cancel()
         throttleJob = viewModelScope.launch {
-            delay(35)
+            delay(40)
+            appendLog("TX (${frame.size}B): ${frame.toHexPreview()}")
             transport.send(frame)
         }
     }
