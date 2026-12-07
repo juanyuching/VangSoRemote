@@ -53,6 +53,7 @@ class DspViewModel(app: Application) : AndroidViewModel(app) {
     private var rxJob: Job? = null
     private var throttleJob: Job? = null
     private val rxAccumulator = ByteArrayOutputStream()
+    private var pendingModeNameIndex = -1
 
     init {
         val saved = allModels.firstOrNull { it.id == prefs.lastModelId } ?: allModels.first()
@@ -76,7 +77,7 @@ class DspViewModel(app: Application) : AndroidViewModel(app) {
     )
 
     private fun appendLog(line: String) {
-        _hexLog.update { (it + line).takeLast(12) }
+        _hexLog.update { (it + line).takeLast(14) }
     }
 
     private fun ByteArray.toHexPreview(): String =
@@ -89,7 +90,7 @@ class DspViewModel(app: Application) : AndroidViewModel(app) {
         wifiIp = activeProfile.defaultWifiIp
         wifiPort = activeProfile.defaultWifiPort
         _state.value = buildInitialState(activeProfile)
-        appendLog("Đã chọn ${activeProfile.displayName} (${activeProfile.baudRate} 8N1 | ${activeProfile.defaultWifiIp}:${activeProfile.defaultWifiPort})")
+        appendLog("Chọn ${activeProfile.displayName} (${activeProfile.baudRate} 8N1)")
     }
 
     fun connectDemo() = switchTransport(DemoTransport(), performHandshake = false)
@@ -132,10 +133,12 @@ class DspViewModel(app: Application) : AndroidViewModel(app) {
             rxJob = launch {
                 transport.incomingFrames.collect { chunk ->
                     appendLog("RX (${chunk.size}B): ${chunk.toHexPreview()}")
-                    if (activeProfile.protocolFamily == "x_series") {
-                        synchronized(rxAccumulator) {
-                            rxAccumulator.write(chunk)
+                    synchronized(rxAccumulator) {
+                        rxAccumulator.write(chunk)
+                        if (activeProfile.protocolFamily == "x_series") {
                             tryDecodeX5MicBlock(rxAccumulator.toByteArray())
+                        } else if (activeProfile.protocolFamily == "db_pro2") {
+                            tryDecodeDbPro2Frames()
                         }
                     }
                 }
@@ -144,14 +147,96 @@ class DspViewModel(app: Application) : AndroidViewModel(app) {
             val ok = transport.connect()
             if (ok && performHandshake) {
                 val ping = driver.buildPingFrame()
-                appendLog("TX Ping (${ping.size}B): ${ping.toHexPreview()}")
+                appendLog("TX Connect: ${ping.toHexPreview()}")
                 transport.send(ping)
-                delay(220)
-                synchronized(rxAccumulator) { rxAccumulator.reset() }
-                val readMic = driver.buildReadMicBlockFrame()
-                appendLog("TX Read (${readMic.size}B): ${readMic.toHexPreview()}")
-                transport.send(readMic)
+                delay(200)
+
+                val d = driver
+                if (d is DbPro2ProtocolDriver) {
+                    // Doc Mode hien tai & 3 Volume that tu vang dB PRO2
+                    val reads = listOf(
+                        DbPro2ProtocolDriver.SYS_CALL_MODE to "Mode",
+                        DbPro2ProtocolDriver.SYS_MUSIC_VOL to "MusicVol",
+                        DbPro2ProtocolDriver.SYS_MIC_VOL to "MicVol",
+                        DbPro2ProtocolDriver.SYS_EFFECT_VOL to "EffVol"
+                    )
+                    for ((addr, label) in reads) {
+                        val pkt = d.buildReadSystemParam(addr)
+                        appendLog("TX Read $label: ${pkt.toHexPreview()}")
+                        transport.send(pkt)
+                        delay(160)
+                    }
+                    // Doc ten 6 Mode dang luu tren vang
+                    for (m in 0 until 6) {
+                        pendingModeNameIndex = m
+                        val pkt = d.buildReadModeName(m)
+                        transport.send(pkt)
+                        delay(160)
+                    }
+                } else {
+                    synchronized(rxAccumulator) { rxAccumulator.reset() }
+                    val readMic = driver.buildReadMicBlockFrame()
+                    appendLog("TX Read: ${readMic.toHexPreview()}")
+                    transport.send(readMic)
+                }
             }
+        }
+    }
+
+    private fun tryDecodeDbPro2Frames() {
+        val data = rxAccumulator.toByteArray()
+        var i = 0
+        var consumed = 0
+        while (i + 4 <= data.size) {
+            if ((data[i].toInt() and 0xFF) == 0xFC && (data[i + 1].toInt() and 0xFF) == 0xB9) {
+                val bodyLen = data[i + 2].toInt() and 0xFF
+                val totalLen = bodyLen + 3
+                if (i + totalLen > data.size) break
+
+                val cmd = data[i + 3].toInt() and 0xFF
+                val mod = data[i + 4].toInt() and 0xFF
+                if (cmd == 0xA0 && mod == 0x0A && totalLen >= 7) {
+                    val addr = data[i + 5].toInt() and 0xFF
+                    if (addr == 0x00 && totalLen > 7) {
+                        val rawName = ByteArray(totalLen - 7) { idx ->
+                            (((data[i + 6 + idx].toInt() and 0xFF) + 0x20) and 0xFF).toByte()
+                        }
+                        val nameStr = rawName.toString(Charsets.UTF_8).trim { it <= ' ' }
+                        appendLog("Mode M${pendingModeNameIndex + 1}: $nameStr")
+                    } else if (totalLen >= 9) {
+                        val v = (data[i + 6].toInt() and 0xFF) or ((data[i + 7].toInt() and 0xFF) shl 8)
+                        when (addr) {
+                            DbPro2ProtocolDriver.SYS_CALL_MODE -> {
+                                val mode1 = (v + 1).coerceIn(1, _state.value.modeCount)
+                                _state.update { it.copy(activeMode = mode1) }
+                                appendLog("-> Đang chạy Mode M$mode1")
+                            }
+                            DbPro2ProtocolDriver.SYS_MUSIC_VOL -> {
+                                _state.update { it.copy(musicVol = v.coerceIn(0, it.maxVolume)) }
+                                appendLog("-> Music Vol = $v")
+                            }
+                            DbPro2ProtocolDriver.SYS_MIC_VOL -> {
+                                _state.update { it.copy(micVol = v.coerceIn(0, it.maxVolume)) }
+                                appendLog("-> Mic Vol = $v")
+                            }
+                            DbPro2ProtocolDriver.SYS_EFFECT_VOL -> {
+                                _state.update { it.copy(effectVol = v.coerceIn(0, it.maxVolume)) }
+                                appendLog("-> Effect Vol = $v")
+                            }
+                        }
+                    }
+                }
+                i += totalLen
+                consumed = i
+            } else {
+                i++
+                consumed = i
+            }
+        }
+        if (consumed > 0) {
+            val remaining = data.copyOfRange(consumed, data.size)
+            rxAccumulator.reset()
+            rxAccumulator.write(remaining)
         }
     }
 
@@ -244,12 +329,20 @@ class DspViewModel(app: Application) : AndroidViewModel(app) {
 
     fun recallMode(mode: Int) {
         _state.update { it.copy(activeMode = mode) }
-        viewModelScope.launch { transport.send(driver.buildRecallModeFrame(mode)) }
+        viewModelScope.launch {
+            val pkt = driver.buildRecallModeFrame(mode)
+            appendLog("TX Gọi M$mode: ${pkt.toHexPreview()}")
+            transport.send(pkt)
+        }
     }
 
     fun saveMode(mode: Int) {
         _state.update { it.copy(activeMode = mode) }
-        viewModelScope.launch { transport.send(driver.buildSaveModeFrame(mode)) }
+        viewModelScope.launch {
+            val pkt = driver.buildSaveModeFrame(mode)
+            appendLog("TX Lưu M$mode: ${pkt.toHexPreview()}")
+            transport.send(pkt)
+        }
     }
 
     fun updateEqBand(channel: EqChannel, updatedBand: EqBand) {
